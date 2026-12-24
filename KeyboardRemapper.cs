@@ -401,6 +401,14 @@ public sealed class KeyboardRemapper : IDisposable
             name = name[..^4];
         }
 
+        // Stable and lazer can expose different executable names; both are osu!.
+        if (name.Equals("osu!lazer", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("osulazer", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("osu lazer", StringComparison.OrdinalIgnoreCase))
+        {
+            return "osu";
+        }
+
         // Process.ProcessName commonly returns "osu" for "osu!".
         if (name.EndsWith('!'))
         {

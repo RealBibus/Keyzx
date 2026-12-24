@@ -1,8 +1,8 @@
 # Keyzx
 
-Keyzx — компактное WPF-приложение на .NET 8 для подмены буквенных клавиш и `Space` в окне выбранного процесса. Только стандартный .NET и Windows API, без NuGet-пакетов.
+Keyzx is a compact .NET 8 WPF utility for remapping letter keys and `Space` in **osu! stable** or **osu! lazer**.
 
-## Запуск
+## Run
 
 ```bash
 dotnet restore
@@ -10,32 +10,21 @@ dotnet build
 dotnet run
 ```
 
-## Интерфейс
+## Features
 
-- Главное окно компактное: кнопка **⚙ Settings**, обычная иконка темы **☾ / ☀** и большой круглый индикатор со статусом `Active / Paused` под ним.
-- Клик по большому кругу переключает паузу и распаузу. F8 также работает глобально, пока запущено Keyzx.
-- В **Settings** через ⚙ находятся:
-  - **Key 1 / Key 2** — кнопки capture: нажмите кнопку, затем нужную клавишу. `Esc` отменяет capture.
-  - **Process name** — редактируемый ComboBox с иконками запущенных оконных процессов и кнопкой `↻` для обновления списка. Можно вписать имя вручную без `.exe`.
-- Иконка темы переключает светлую и чёрную темы.
+- Automatic osu! process detection; no manual process selection is required.
+- Configurable `Key 1` and `Key 2` bindings.
+- Global `F8` pause/resume shortcut.
+- Light and dark themes.
+- Tray menu with **Show / hide**, update controls, and **Quit**.
+- GitHub Releases updates with SHA256 verification and staged installation.
 
-## Трей
+## Controls
 
-- Крестик окна теперь сворачивает Keyzx в системный трей, не завершая процесс.
-- Double-click по иконке трея скрывает или показывает окно.
-- Правый клик по иконке открывает отдельное WPF-меню с блюром и скруглениями: **Show** — показать окно, **Exit** — полностью завершить приложение.
-- Иконка трея и меню отрисованы с эффектами размытия и тени.
+- Click the large status circle or press `F8` to pause or resume.
+- Use the close button to minimize Keyzx to the tray.
+- Open **Settings** to change key bindings or check for updates.
 
-## Логика
+## Windows note
 
-- `SetWindowsHookEx(WH_KEYBOARD_LL)` читает физические нажатия клавиатуры.
-- Подмена работает только когда процесс из настройки находится в foreground.
-- Буквенные клавиши и `Space` блокируются и заменяются случайной целевой клавишей через `Random.Shared`.
-- Сами `Key 1`, `Key 2`, `Esc` и `F1–F12` не подменяются.
-- Словарь запоминает точную отправленную клавишу для каждой физической клавиши; при `WM_KEYUP` отпускается именно она.
-- Системный автоповтор и события с `LLKHF_INJECTED` игнорируются.
-- При паузе, потере фокуса, смене настроек и полном выходе отправленные клавиши отпускаются.
-
-## Важно для Windows
-
-`SendInput` может быть заблокирован UIPI, если целевой процесс запущен с повышенными правами, а Keyzx — без них. Запустите оба процесса с одинаковым уровнем интегрити. Полный выход через меню трея снимает хук через `UnhookWindowsHookEx`.
+`SendInput` can be blocked by UIPI when the target process runs with different integrity privileges. Run Keyzx and osu! with the same privilege level.

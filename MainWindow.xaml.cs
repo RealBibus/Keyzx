@@ -15,31 +15,19 @@ using Keys = System.Windows.Forms.Keys;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using TextBox = System.Windows.Controls.TextBox;
 using Color = System.Windows.Media.Color;
-using Process = System.Diagnostics.Process;
-using SelectionChangedEventArgs = System.Windows.Controls.SelectionChangedEventArgs;
 using DrawingIcon = System.Drawing.Icon;
 using Button = System.Windows.Controls.Button;
 using Point = System.Windows.Point;
 using NotifyIcon = System.Windows.Forms.NotifyIcon;
 using DrawingBitmap = System.Drawing.Bitmap;
 using WpfApplication = System.Windows.Application;
+using WpfPath = System.Windows.Shapes.Path;
 
 namespace Keyzx;
 
 public partial class MainWindow : Window
 {
-    private sealed class ProcessListItem
-    {
-        public ProcessListItem(string name, ImageSource? icon)
-        {
-            Name = name;
-            Icon = icon;
-        }
-
-        public string Name { get; }
-        public ImageSource? Icon { get; }
-        public override string ToString() => Name;
-    }
+    private const string OsuProcessName = "osu!";
 
     private enum KeyCaptureTarget
     {
@@ -48,6 +36,7 @@ public partial class MainWindow : Window
     }
 
     private readonly KeyboardRemapper _remapper;
+    private readonly UpdateService _updateService = new();
     private readonly DispatcherTimer _focusTimer;
     private readonly NotifyIcon _trayIcon;
     private TrayMenuWindow? _trayMenu;
@@ -57,7 +46,6 @@ public partial class MainWindow : Window
     private Keys _key1 = Keys.A;
     private Keys _key2 = Keys.D;
     private bool _hookStarted;
-    private bool _suppressProcessEvents;
     private bool _isDarkTheme;
     private bool _paused;
     private bool _targetFocused;
@@ -67,17 +55,12 @@ public partial class MainWindow : Window
         InitializeComponent();
         ApplyTheme(isDark: false);
 
-        _remapper = new KeyboardRemapper(_key1, _key2, ProcessNameComboBox.Text, SendMode.Random);
+        _remapper = new KeyboardRemapper(_key1, _key2, OsuProcessName, SendMode.Random);
         _remapper.StateChanged += OnRemapperStateChanged;
         _remapper.Error += OnRemapperError;
 
         _focusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _focusTimer.Tick += (_, _) => _remapper.CheckForeground();
-
-        ProcessNameComboBox.SelectionChanged += OnProcessSelectionChanged;
-        ProcessNameComboBox.LostKeyboardFocus += OnProcessNameLostKeyboardFocus;
-        ProcessNameComboBox.KeyDown += OnProcessNameKeyDown;
-        RefreshProcessList();
         SettingsPopup.Closed += (_, _) =>
         {
             _captureTarget = null;
@@ -151,17 +134,7 @@ public partial class MainWindow : Window
             return false;
         }
 
-        var processName = ProcessNameComboBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(processName) && ProcessNameComboBox.SelectedItem is ProcessListItem selectedProcess)
-        {
-            processName = selectedProcess.Name;
-        }
-
-        if (string.IsNullOrWhiteSpace(processName))
-        {
-            OnRemapperError("Enter a process name.");
-            return false;
-        }
+        var processName = OsuProcessName;
 
         try
         {
@@ -248,26 +221,57 @@ public partial class MainWindow : Window
         Key2Button.Content = _captureTarget == KeyCaptureTarget.Key2 ? "Press key…" : _key2.ToString();
     }
 
-    private void OnProcessSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void OnCheckUpdatesClick(object sender, RoutedEventArgs e)
     {
-        if (!_suppressProcessEvents)
+        CheckUpdatesButton.IsEnabled = false;
+        InstallUpdateButton.Visibility = Visibility.Collapsed;
+        UpdateProgressBar.Visibility = Visibility.Visible;
+        UpdateProgressBar.Value = 0;
+        UpdateStatusText.Text = "Checking for updates...";
+
+        try
         {
-            ApplySettings();
+            var info = await _updateService.CheckForUpdateAsync();
+            if (info == null)
+            {
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                UpdateStatusText.Text = "You're up to date.";
+                return;
+            }
+
+            UpdateStatusText.Text = $"Version {info.Version} found. Downloading...";
+            var progress = new Progress<double>(value => UpdateProgressBar.Value = value);
+            await _updateService.DownloadAndStageAsync(info, progress);
+            UpdateProgressBar.Value = 1;
+            UpdateStatusText.Text = $"Version {info.Version} is ready to install.";
+            InstallUpdateButton.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            UpdateProgressBar.Visibility = Visibility.Collapsed;
+            UpdateStatusText.Text = ex.Message;
+        }
+        finally
+        {
+            CheckUpdatesButton.IsEnabled = true;
         }
     }
 
-    private void OnProcessNameLostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) => ApplySettings();
-
-    private void OnProcessNameKeyDown(object sender, KeyEventArgs e)
+    private void OnInstallUpdateClick(object sender, RoutedEventArgs e)
     {
-        if (e.Key == Key.Enter)
+        try
         {
-            ApplySettings();
-            e.Handled = true;
+            InstallUpdateButton.IsEnabled = false;
+            _updateService.InstallOnExit = false;
+            _updateService.InstallAndRestart();
+            ExitApplication();
+        }
+        catch (Exception ex)
+        {
+            InstallUpdateButton.IsEnabled = true;
+            UpdateStatusText.Text = ex.Message;
         }
     }
-
-    private void OnRefreshProcessesClick(object sender, RoutedEventArgs e) => RefreshProcessList();
 
     private void OnSettingsClick(object sender, RoutedEventArgs e)
     {
@@ -283,94 +287,6 @@ public partial class MainWindow : Window
     private void OnSettingsCloseClick(object sender, RoutedEventArgs e)
     {
         SettingsPopup.IsOpen = false;
-    }
-
-    private void RefreshProcessList()
-    {
-        var currentName = ProcessNameComboBox.Text.Trim();
-        var processItems = new SortedDictionary<string, ProcessListItem>(StringComparer.OrdinalIgnoreCase);
-
-        try
-        {
-            foreach (var process in Process.GetProcesses())
-            {
-                using (process)
-                {
-                    try
-                    {
-                        // MainWindowHandle filters out background and console-only processes.
-                        if (process.MainWindowHandle == IntPtr.Zero || string.IsNullOrWhiteSpace(process.ProcessName))
-                        {
-                            continue;
-                        }
-
-                        var name = process.ProcessName;
-                        if (!processItems.ContainsKey(name))
-                        {
-                            processItems.Add(name, new ProcessListItem(name, LoadProcessIcon(process)));
-                        }
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        // The process exited while its window was being inspected.
-                    }
-                    catch (Win32Exception)
-                    {
-                        // Access to some system processes can be denied.
-                    }
-                    catch (NotSupportedException)
-                    {
-                        // Some remote or otherwise unsupported processes have no window info.
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            OnRemapperError($"Could not refresh processes: {ex.Message}");
-        }
-
-        _suppressProcessEvents = true;
-        try
-        {
-            ProcessNameComboBox.ItemsSource = processItems.Values.ToArray();
-            // Keep manually entered names, including names without .exe.
-            ProcessNameComboBox.Text = currentName;
-        }
-        finally
-        {
-            _suppressProcessEvents = false;
-        }
-    }
-
-    private static ImageSource? LoadProcessIcon(Process process)
-    {
-        try
-        {
-            var fileName = process.MainModule?.FileName;
-            if (string.IsNullOrWhiteSpace(fileName))
-            {
-                return null;
-            }
-
-            using var icon = DrawingIcon.ExtractAssociatedIcon(fileName);
-            if (icon == null)
-            {
-                return null;
-            }
-
-            var image = Imaging.CreateBitmapSourceFromHIcon(
-                icon.Handle,
-                Int32Rect.Empty,
-                BitmapSizeOptions.FromEmptyOptions());
-            image.Freeze();
-            return image;
-        }
-        catch
-        {
-            // A process can be inaccessible or have no extractable icon.
-            return null;
-        }
     }
 
     private void OnThemeToggleClick(object sender, RoutedEventArgs e)
@@ -413,7 +329,8 @@ public partial class MainWindow : Window
             SetBrush("AccentBrush", Rgb(124, 58, 237));
         }
 
-        ThemeToggleButton.Content = isDark ? "☀" : "☾";
+        ThemeSunIcon.Visibility = isDark ? Visibility.Visible : Visibility.Collapsed;
+        ThemeMoonIcon.Visibility = isDark ? Visibility.Collapsed : Visibility.Visible;
         ThemeToggleButton.ToolTip = isDark ? "Switch to light theme" : "Switch to dark theme";
         UpdateStatusAppearance();
     }
@@ -493,13 +410,8 @@ public partial class MainWindow : Window
     private void OpenTrayMenu()
     {
         _trayMenu?.Close();
-        var menu = new TrayMenuWindow(ToggleVisibility, ExitApplication);
+        var menu = new TrayMenuWindow(ToggleVisibility, ExitApplication, _updateService);
         _trayMenu = menu;
-
-        var cursor = System.Windows.Forms.Cursor.Position;
-        var area = System.Windows.Forms.Screen.FromPoint(cursor).WorkingArea;
-        menu.Left = Math.Max(area.Left, Math.Min(cursor.X - menu.Width, area.Right - menu.Width));
-        menu.Top = Math.Max(area.Top, Math.Min(cursor.Y - menu.Height, area.Bottom - menu.Height));
         menu.Closed += (_, _) =>
         {
             if (ReferenceEquals(_trayMenu, menu))
@@ -539,6 +451,19 @@ public partial class MainWindow : Window
 
     private void ExitApplication()
     {
+        if (_updateService.InstallOnExit && _updateService.HasStagedUpdate)
+        {
+            try
+            {
+                _updateService.InstallAndRestart();
+            }
+            catch (Exception ex)
+            {
+                OnRemapperError($"Update installation failed: {ex.Message}");
+                return;
+            }
+        }
+
         _allowActualExit = true;
         _trayMenu?.Close();
         Cleanup();
@@ -563,27 +488,51 @@ public partial class MainWindow : Window
     {
         const int size = 64;
         var root = new Grid { Width = size, Height = size };
-        var glow = new Ellipse
+        var tile = new Border
         {
-            Width = 46,
-            Height = 46,
-            Fill = new SolidColorBrush(Rgb(124, 58, 237)),
+            Width = 56,
+            Height = 56,
+            CornerRadius = new CornerRadius(16),
             HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
             VerticalAlignment = System.Windows.VerticalAlignment.Center,
-            Effect = new BlurEffect { Radius = 7 }
+            Background = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(1, 1),
+                GradientStops = new GradientStopCollection
+                {
+                    new GradientStop(Rgb(91, 140, 255), 0),
+                    new GradientStop(Rgb(139, 92, 246), 1)
+                }
+            },
+            Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 0, Opacity = 0.3 }
         };
-        root.Children.Add(glow);
 
-        var label = new TextBlock
+        tile.Child = new WpfPath
         {
-            Text = "K",
-            Foreground = new SolidColorBrush(Color.FromRgb(255, 255, 255)),
-            FontSize = 28,
-            FontWeight = FontWeights.Bold,
+            Data = Geometry.Parse("M18,16V48M18,32L44,16M18,32L46,48"),
+            Width = 44,
+            Height = 44,
+            Stretch = Stretch.Uniform,
+            Stroke = new SolidColorBrush(Colors.White),
+            StrokeThickness = 6,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
             VerticalAlignment = System.Windows.VerticalAlignment.Center
         };
-        root.Children.Add(label);
+        root.Children.Add(tile);
+
+        root.Children.Add(new Ellipse
+        {
+            Width = 10,
+            Height = 10,
+            Fill = new SolidColorBrush(Rgb(74, 222, 128)),
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+            VerticalAlignment = System.Windows.VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 5, 5),
+            Effect = new DropShadowEffect { BlurRadius = 3, ShadowDepth = 0, Opacity = 0.35 }
+        });
 
         root.Measure(new System.Windows.Size(size, size));
         root.Arrange(new System.Windows.Rect(0, 0, size, size));
